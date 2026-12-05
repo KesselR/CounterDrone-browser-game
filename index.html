@@ -2423,7 +2423,7 @@ function saveHi(id, v) { try { localStorage.setItem(hiKey(id, G.play), String(v)
 function msg(t, col = '#e6ecef', dur = 3) { G.msgs.push({ t: 0, txt: t, col, dur }); if (G.msgs.length > 5) G.msgs.shift(); }
 function bigMsg(a, b, col = '#ffffff') { G.big = { a, b, t: 0, col }; }
 function hurt(amount, from, label) {
-  if (G.state !== 'play' || amount <= 0 || G.uavDown) return;
+  if (G.state !== 'play' || amount <= 0 || G.uavDown || PEACE) return;
   P.hp -= amount; P.regenT = 4.5; G.dmgFlash = Math.min(1, G.dmgFlash + amount / 45);
   G.dmgDirs.push({ hdg: headingOf(from.x - camera.position.x, from.z - camera.position.z), t: 0 });
   if (label) msg(label + '  −' + Math.round(amount), '#ff6a5a');
@@ -2433,7 +2433,7 @@ function hurt(amount, from, label) {
   if (P.hp <= 0) { P.hp = 0; if (G.play === 'drone') { explode(DR.pos.clone(), 0.9, {}); if (DR.mesh) DR.mesh.visible = false; motorOff(); } gameOver(G.play === 'drone' ? 'DROHNE ZERSTÖRT' : 'GEFALLEN'); }
 }
 function cityDamage(n, pos, name) {
-  if (G.state !== 'play') return;
+  if (G.state !== 'play' || PEACE) return;
   G.city = Math.max(0, G.city - n);
   msg('EINSCHLAG ' + (name || '').toUpperCase() + '  −' + n + ' % STADTSCHUTZ', '#ffb347', 4);
   if (G.city <= 0) gameOver('STADT NICHT GEHALTEN');
@@ -3446,6 +3446,8 @@ function spawnEnemy(type, lvl = 1) {
   return d;
 }
 // ---------- Verhalten ----------
+const PEACE = new URLSearchParams(location.search).get('peace') === '1'; // Testhilfe: ?peace=1 friedlicher Modus zum Anschauen der Modelle: Bodengegner schießen nicht, nichts verletzt den Spieler oder die Stadt
+const TEST_RUN = PEACE || new URLSearchParams(location.search).has('wave'); // Testläufe zählen nicht für den Rekord
 function updateGround(d, dt) { // true = entfernen
   d.t += dt; const m = d.mesh, tank = d.type === 'tank', P2 = d.parts;
   if (!d.alive) {
@@ -3473,14 +3475,14 @@ function updateGround(d, dt) { // true = entfernen
     P2.arms.rotation.x = d.throwT > 0 ? -1.6 * Math.sin(Math.PI * (1 - d.throwT / 0.5)) : damp(P2.arms.rotation.x, d.los ? -elev : 0.3, 6, dt);
     m.position.copy(d.foot); m.rotation.y = d.hdg;
     d.pos.set(d.foot.x, d.foot.y + 1.15, d.foot.z);
-    if (d.los && dist < 95 && G.state === 'play') {
+    if (d.los && dist < 95 && G.state === 'play' && !PEACE) {
       d.fireT -= dt;
       const gn = d.T.gun;
       if (d.fireT <= 0) { if (d.burst <= 0) d.burst = gn.burst[0] + (Math.random() * (gn.burst[1] - gn.burst[0] + 1) | 0); enemyShot(P2.muzzle, target, dist, rand(...gn.dmg), gn.acc); d.burst--; d.fireT = d.burst > 0 ? gn.gap : rand(...gn.pause) * (1 - Math.min(0.35, G.wave * 0.015)); }
     } else d.fireT = Math.max(d.fireT, 0.6);
     if (d.type === 'commander' && G.state === 'play' && G.play !== 'drone') { // Handgranate auf den Spieler, wenn er auf Straßenhöhe ist
       d.nadeT -= dt;
-      if (d.nadeT <= 0 && dist > 8 && dist < 32 && target.y - d.foot.y < 5 && (d.los || dist < 20)) { throwGrenade(d, target); d.nadeT = rand(7, 11); }
+      if (!PEACE && d.nadeT <= 0 && dist > 8 && dist < 32 && target.y - d.foot.y < 5 && (d.los || dist < 20)) { throwGrenade(d, target); d.nadeT = rand(7, 11); }
     }
     return false;
   }
@@ -3498,8 +3500,8 @@ function updateGround(d, dt) { // true = entfernen
   P2.gun.rotation.x = damp(P2.gun.rotation.x, -elev, 3, dt); P2.gun.position.z = damp(P2.gun.position.z, 1.55, 4, dt);
   const aimed = Math.abs(wrapA(tw - P2.turret.rotation.y)) < 0.05;
   d.gunT -= dt;
-  if (d.los && dist < 140 && aimed && d.gunT <= 0 && G.state === 'play') { d.gunT = Math.max(3.5, 7 - 0.8 * lv); fireShell(d, target); }
-  if (d.los && dist < 90 && G.state === 'play') {
+  if (d.los && dist < 140 && aimed && d.gunT <= 0 && G.state === 'play' && !PEACE) { d.gunT = Math.max(3.5, 7 - 0.8 * lv); fireShell(d, target); }
+  if (d.los && dist < 90 && G.state === 'play' && !PEACE) {
     d.fireT -= dt;
     if (d.fireT <= 0) { if (d.burst <= 0) d.burst = 4 + (Math.random() * 4 | 0); enemyShot(P2.coax, target, dist, rand(4, 6)); d.burst--; d.fireT = d.burst > 0 ? 0.09 : rand(2, 4); }
   } else d.fireT = Math.max(d.fireT, 0.8);
@@ -3768,6 +3770,8 @@ const $ = id => document.getElementById(id);
 function show(id, on) { $(id).classList.toggle('hidden', !on); }
 function startMission() {
   show('menu', false); show('loading', true); savePrefs();
+  const q = new URLSearchParams(location.search); // Testhilfe: ?gm=land startet den Bodenkampf, ohne die gespeicherte Wahl zu ändern
+  if (q.get('gm') === 'land' || q.get('gm') === 'air') G.gm = q.get('gm');
   setTimeout(() => {
     try { buildLevel(G.scen); prepareRun(); showBrief(); }
     catch (e) { console.error(e); $('err').textContent = 'Fehler beim Aufbau: ' + e.message; show('loading', false); show('menu', true); }
@@ -3800,6 +3804,9 @@ function prepareRun() {
   buildViewmodels(); setWeapon(G.weapon);
   if (DR.mesh) { world.group.remove(DR.mesh); DR.mesh = null; }
   if (G.play === 'drone') setupPlayerDrone(); else placeCamera();
+  // Testhilfe: ?wave=n startet direkt in Welle n (z. B. ?gm=land&wave=5 für den Kampfpanzer); ohne Parameter unverändert
+  const skipTo = Number(new URLSearchParams(location.search).get('wave'));
+  if (Number.isInteger(skipTo) && skipTo > 1) { G.wave = skipTo - 1; G.waveState = 'break'; G.waveT = 0; }
 }
 function showBrief() {
   const S = world.S;
@@ -3836,7 +3843,7 @@ function gameOver(reason) {
   if (G.state !== 'play') return;
   if (G.uav) endUav(); // Spielende während eines Drohneneinsatzes zählt für den Bodenmodus
   G.state = 'over'; resetHelp(); mouseL = mouseR = false; stopMG(); motorOff(); javTone(0);
-  const hi = hiscore(G.scen), newHi = G.score > hi; if (newHi) saveHi(G.scen, G.score);
+  const hi = hiscore(G.scen), newHi = !TEST_RUN && G.score > hi; if (newHi) saveHi(G.scen, G.score);
   $('oTitle').textContent = reason; $('oSub').textContent = (G.gm === 'land' ? 'BODENKAMPF · ' : '') + world.S.name + ' · ' + (G.play === 'drone' ? 'ABFANGDROHNE' : WEAP[G.weapon].name + ' · ' + FCS[G.mode].name) + (newHi ? ' · NEUER REKORD!' : '');
   const q = G.shots ? Math.round(G.hits / G.shots * 100) : 0;
   const rows = [['Punkte', G.score], ['Rekord', Math.max(hi, G.score)], ['Welle', G.wave], ['Abschüsse', G.kills], ['Abgegebene Schüsse', G.shots], ['Trefferquote', q + ' %']];
