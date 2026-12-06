@@ -439,7 +439,8 @@ Hindernisse stehen in `roofObstacles`; die Kollision schiebt den Spieler auf dem
 | Start | Ausstoß mit 26 m/s, Marschtriebwerk zündet nach 0,32 s |
 | Flug | Beschleunigung 340 m/s², höchstens 230 m/s, Kurvenrate 2,6 rad/s |
 | Lenkung | auf den vorausberechneten Treffpunkt (Proportionalnavigation vereinfacht) |
-| Zünder | scharf nach 25 m, Annäherungszünder 2,2 m + Zielradius |
+| Zünder | scharf nach 25 m, Annäherungszünder 2,2 m + Zielradius; davor Blindgänger |
+| Mindestentfernung | 30 m: Warnung im Zielgerät, Feuern bleibt möglich |
 | Wirkung | 100 Schaden, Splitterradius 6 m (tötet ungepanzerte Ziele) |
 | Selbstzerlegung | nach 500 m oder 8 s |
 
@@ -447,6 +448,10 @@ Hindernisse stehen in `roofObstacles`; die Kollision schiebt den Spieler auf dem
 - Zielgerät (CLU) als Wärmebild: entsättigt, grünstichig, Bildzeilen, Statusfelder IR/WFOV/NFOV/SEEK/TOP/DIR/FLT/HANG, Tonsignal (pulsierend = Erfassung, Dauerton = aufgeschaltet).
 - B schaltet das Sichtfeld 4×/9×; Q wechselt das Ziel.
 - Eigener Flugkörper verletzt den Spieler innerhalb 10 m (bis 60).
+- Ziel näher als 30 m: Zielrahmen und Hinweis „UNTER MINDESTENTFERNUNG“ in Bernstein, Tonsignal tief und schnell trillernd.
+  Grund: Bis zum Ziel fliegt der Flugkörper mit Ausstoßbogen meist keine 25 m und wird nicht scharf.
+- Blindgänger: Trifft der Flugkörper vor 25 m Flugstrecke ein Ziel (Kontakt mit dem Zielradius), den Boden oder eine Wand, zündet der Gefechtskopf nicht.
+  Kein Schaden, kein Splitter, keine Verletzung des Spielers; nur Funken, etwas Staub, ein dumpfer Aufschlag und die Meldung „BLINDGÄNGER“.
 
 ### 10.6 Waffenmodelle (Viewmodel)
 
