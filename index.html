@@ -1558,7 +1558,7 @@ const WEAP = {
 };
 // Javelin: Suchkopf, Zielaufschaltung und Flugkörper
 // Feuerbereit 5 s nach dem Schuss: 0,8 s Nachsehen (watch) + 4,2 s Startrohr wechseln (reload)
-const JAV = { dmg: 100, lockRange: 500, maxRange: 500, lockTime: 1.2, gate: 4 * DEG, keep: 12 * DEG, cool: 1.5, watch: 0.8, eject: 26, ignite: 0.32, accel: 340, speed: 230, turn: 2.6, arm: 25, fuse: 2.2, blast: 6 };
+const JAV = { dmg: 100, lockRange: 500, maxRange: 500, lockTime: 1.2, gate: 4 * DEG, keep: 12 * DEG, cool: 1.5, watch: 0.8, eject: 26, ignite: 0.32, accel: 340, speed: 230, turn: 2.6, arm: 25, minDist: 30, fuse: 2.2, blast: 6 }; // minDist: darunter wird der Zünder vor dem Ziel meist nicht scharf
 const FCS = {
   smash: { id: 'smash', name: 'SMART SHOOTER', short: 'SMASH', card: 'KI-gestützte Zielerkennung und Zielverfolgung. Der Rechner zeigt einen vorausberechneten Haltepunkt (Vorhalt, Geschossfall, Flugzeit). Optimiert für Kleindrohnen bis ca. 250 m.', range: 250 },
   arbel: { id: 'arbel', name: 'ARBEL', short: 'ARBEL', card: 'Computergesteuerte Abzugseinheit: Bei gehaltenem Abzug unterbricht das System das Dauerfeuer und gibt nur Schüsse frei, deren berechnete Flugbahn das Ziel treffen kann.', range: 700 }
@@ -2329,7 +2329,7 @@ function mgSound(firing, spin) {
   mgMotor.o.frequency.setTargetAtTime(90 + spin * 420, t, 0.05); mgMotor.f.frequency.setTargetAtTime(300 + spin * 1500, t, 0.05);
   mgMotor.g.gain.setTargetAtTime(spin > 0.02 ? 0.05 + spin * 0.06 : 0, t, 0.08);
 }
-// Javelin-Suchkopfton: 1 = Erfassung (pulsierend), 2 = aufgeschaltet (Dauerton)
+// Javelin-Suchkopfton: 1 = Erfassung (pulsierend), 2 = aufgeschaltet (Dauerton), 3 = Ziel unter Mindestentfernung (tiefes, schnelles Trillern)
 let javOsc = null;
 function javTone(st) {
   if (!audioOK || (javOsc ? javOsc.st === st : st === 0)) return;
@@ -2337,11 +2337,12 @@ function javTone(st) {
     const o = AC.createOscillator(), am = AC.createGain(), g = AC.createGain(), lfo = AC.createOscillator(), lg = AC.createGain();
     o.type = 'triangle'; lfo.type = 'square'; lfo.frequency.value = 7; am.gain.value = 0.5; lg.gain.value = 0.5; g.gain.value = 0;
     lfo.connect(lg).connect(am.gain); o.connect(am).connect(g).connect(master); o.start(); lfo.start();
-    javOsc = { o, g, lg, am, st: 0 };
+    javOsc = { o, g, lg, am, lfo, st: 0 };
   }
   const t = AC.currentTime; javOsc.st = st;
   javOsc.g.gain.setTargetAtTime(st ? 0.07 : 0, t, 0.02);
-  javOsc.o.frequency.setTargetAtTime(st === 2 ? 1250 : 620, t, 0.01);
+  javOsc.o.frequency.setTargetAtTime(st === 2 ? 1250 : st === 3 ? 330 : 620, t, 0.01);
+  javOsc.lfo.frequency.setTargetAtTime(st === 3 ? 16 : 7, t, 0.01);
   javOsc.lg.gain.setTargetAtTime(st === 2 ? 0 : 0.5, t, 0.01); javOsc.am.gain.setTargetAtTime(st === 2 ? 1 : 0.5, t, 0.01);
 }
 function stopMG() { if (mgLoop) { mgLoop.g.gain.setTargetAtTime(0, AC.currentTime, 0.02); mgMotor.g.gain.setTargetAtTime(0, AC.currentTime, 0.1); } }
@@ -2594,7 +2595,7 @@ function updateSeeker(dt) {
     if (angleTo(J.lock.pos) < JAV.gate * 1.5) J.lockT += dt; else J.lockT = Math.max(0, J.lockT - dt * 2);
     if (J.lockT >= JAV.lockTime) { J.locked = true; sfxPlay('beep', 0.45); }
   }
-  javTone(J.locked ? 2 : J.lock ? 1 : 0);
+  javTone(J.lock && J.lock.pos.distanceTo(o) < JAV.minDist ? 3 : J.locked ? 2 : J.lock ? 1 : 0);
 }
 function cycleJavLock() {
   if (VM.ads < 0.6 || J.cool > 0) return;
@@ -2639,19 +2640,23 @@ function updateMissiles(dt) {
       m.vel.copy(dir).multiplyScalar(sp);
     }
     m.pos.addScaledVector(m.vel, dt); m.flown += m.vel.length() * dt;
-    // Annäherungszünder (erst nach Sicherheitsstrecke scharf)
+    // Annäherungszünder (erst nach Sicherheitsstrecke scharf); davor zählt nur Kontakt mit dem Ziel selbst
     let hit = null, hp = null;
-    if (m.flown > JAV.arm) {
+    const armed = m.flown > JAV.arm;
+    if (m.flown > 8) {
       const seg = _v2.subVectors(m.pos, m.prev), L2 = Math.max(1e-6, seg.lengthSq()); let bt = 2;
       for (const d of drones) {
         if (!d.alive) continue;
         const t = clamp(((d.pos.x - m.prev.x) * seg.x + (d.pos.y - m.prev.y) * seg.y + (d.pos.z - m.prev.z) * seg.z) / L2, 0, 1);
-        const cx = m.prev.x + seg.x * t - d.pos.x, cy = m.prev.y + seg.y * t - d.pos.y, cz = m.prev.z + seg.z * t - d.pos.z, r = d.T.r + JAV.fuse;
+        const cx = m.prev.x + seg.x * t - d.pos.x, cy = m.prev.y + seg.y * t - d.pos.y, cz = m.prev.z + seg.z * t - d.pos.z, r = d.T.r + (armed ? JAV.fuse : 0);
         if (cx * cx + cy * cy + cz * cz < r * r && t < bt) { bt = t; hit = d; hp = m.prev.clone().addScaledVector(seg, t); }
       }
     }
-    if (hit) { missileDetonate(m, hp, hit); removeMissile(i); continue; }
-    if (m.flown > 8 && (m.pos.y < groundAt(m.pos) + 0.1 || (G.gm === 'land' || G.street ? segBlock(m.prev, m.pos) >= 0 : m.pos.y < hmAt(m.pos.x, m.pos.z)))) { explode(m.pos, 0.9, { ground: true }); missileDetonate(m, m.pos, null); removeMissile(i); continue; }
+    if (hit) { if (armed) missileDetonate(m, hp, hit); else missileDud(hp); removeMissile(i); continue; }
+    if (m.flown > 8 && (m.pos.y < groundAt(m.pos) + 0.1 || (G.gm === 'land' || G.street ? segBlock(m.prev, m.pos) >= 0 : m.pos.y < hmAt(m.pos.x, m.pos.z)))) {
+      if (armed) { explode(m.pos, 0.9, { ground: true }); missileDetonate(m, m.pos, null); } else missileDud(m.pos);
+      removeMissile(i); continue;
+    }
     if (m.pos.distanceTo(m.o) > JAV.maxRange || m.t > 8) { explode(m.pos, 0.6, { air: true }); msg('FLUGKÖRPER · SELBSTZERLEGUNG', AMB, 2); removeMissile(i); continue; }
     // Darstellung: Flamme, Rauchspur
     m.mesh.position.copy(m.pos); m.mesh.lookAt(_v3.copy(m.pos).add(m.vel));
@@ -2670,6 +2675,12 @@ function missileDetonate(m, pos, d) {
   if (d) { explode(pos, 1.0, { air: true }); G.hits++; if (d.T.ground) damageEnemy(d, JAV.dmg); else killDrone(d, !d.T.small); } // große Ziele: Gefechtskopf der Drohne detoniert mit
   for (const o of drones) if (o.alive && !o.T.armor && o.pos.distanceTo(pos) < JAV.blast) killDrone(o, false);
   const dist = pos.distanceTo(playerPoint()); if (dist < 10) hurt(60 * (1 - dist / 10), pos, 'EIGENER FLUGKÖRPER');
+}
+function missileDud(pos) { // Aufschlag vor der Sicherheitsstrecke: Gefechtskopf nicht scharf, kein Schaden
+  fxSparks(pos.clone(), 8);
+  for (let i = 0; i < 6; i++) fxSmoke.add({ pos: pos.clone(), vel: V(rand(-1, 1), rand(0.3, 1.5), rand(-1, 1)), life: rand(0.8, 1.6), s0: 0.3, s1: rand(1, 1.8), c0: smokeCol(0.45, 0.5), c1: smokeCol(0.5, 0), tile: 1, drag: 1.2, fin: 15 });
+  sfxPlay('thud', 0.7, pos);
+  msg('BLINDGÄNGER · ZÜNDER ERST NACH ' + JAV.arm + ' m SCHARF', AMB, 2.5);
 }
 function removeMissile(i) { world.group.remove(missiles[i].mesh); missiles.splice(i, 1); }
 
@@ -4283,8 +4294,12 @@ function drawCLU(W) { // Command Launch Unit: Wärmebild mit Zielrahmen (Track G
     T(RT.reloadT >= 0 ? 'STARTROHR WIRD GEWECHSELT' : fl ? 'FLUGKÖRPER UNTERWEGS' : 'KEIN STARTROHR', cx, bot, AMB, 13, 'center', MONO, 400);
   } else if (L && L.alive) {
     const dist = L.pos.distanceTo(o), [x, y] = scr(L.pos), k = clamp(J.lockT / JAV.lockTime, 0, 1);
-    const s = (clamp(L.T.r * 2 * pxPerM(dist), 12, 140) + 14) * (J.locked ? 1 : 1.8 - 0.8 * k);
-    if (J.locked) {
+    const s = (clamp(L.T.r * 2 * pxPerM(dist), 12, 140) + 14) * (J.locked ? 1 : 1.8 - 0.8 * k), near = dist < JAV.minDist;
+    if (near) { // Feuern bleibt erlaubt, der Flugkörper würde aber als Blindgänger auftreffen
+      if (Math.sin(G.time * 22) > -0.2) corners(x, y, s, AMB, 2, 0.35);
+      T('UNTER MINDESTENTFERNUNG · ' + Math.round(dist) + ' m < ' + JAV.minDist + ' m', cx, bot, AMB, 14, 'center', MONO, 400);
+      if (!J.locked) bar(cx - 70, bot + 18, 140, 3, k, AMB);
+    } else if (J.locked) {
       corners(x, y, s, '#ffffff', 2.2, 0.35);
       hx.strokeStyle = '#ffffff'; hx.lineWidth = 1.2; hx.beginPath(); hx.moveTo(x - 6, y); hx.lineTo(x + 6, y); hx.moveTo(x, y - 6); hx.lineTo(x, y + 6); hx.stroke();
       T('AUFGESCHALTET · FEUER FREI', cx, bot, '#ffffff', 14, 'center', MONO, 400);
@@ -4293,7 +4308,7 @@ function drawCLU(W) { // Command Launch Unit: Wärmebild mit Zielrahmen (Track G
       T('ERFASSUNG ' + Math.round(k * 100) + ' % · ZIEL RUHIG HALTEN', cx, bot, col, 13, 'center', MONO, 400);
       bar(cx - 70, bot + 18, 140, 3, k, col);
     }
-    T(L.T.short + ' · ' + Math.round(dist) + ' m', x, y + s / 2 + 4, J.locked ? '#ffffff' : col, 11, 'center', MONO, 400);
+    T(L.T.short + ' · ' + Math.round(dist) + ' m', x, y + s / 2 + 4, near ? AMB : J.locked ? '#ffffff' : col, 11, 'center', MONO, 400);
     T('ENTFERNUNG ' + Math.round(dist) + ' m · MAX ' + JAV.lockRange + ' m', cx, bot - 18, dim, 11, 'center', MONO, 400);
   } else {
     corners(cx, cy, gate * 2, col, 1.5, 0.3);
