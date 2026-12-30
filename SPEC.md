@@ -116,7 +116,9 @@ Ein Ego-Shooter im Browser mit moderner Grafik nach dem Vorbild von *Arma 3* und
 ### 2.1 Auslieferung
 
 - **Eine HTML-Datei** mit eingebettetem CSS und einem `<script type="module">`. Kein Build-Schritt, keine lokalen Abhängigkeiten.
-- **Three.js** über eine Import-Map von jsDelivr; die Version steht nur in der Import-Map in `index.html`:
+- **Three.js** über eine Import-Map von jsDelivr.
+  Maßgeblich ist die Version in der Import-Map in `index.html`.
+  Der Eintrag in `package.json` lädt nichts, er dient nur Dependabot; bei einem Update beide Stellen ändern, `npm test` prüft den Abgleich.
   - `three` → `https://cdn.jsdelivr.net/npm/three@<version>/build/three.module.js`
   - `three/addons/` → `…/examples/jsm/`
   - Verwendete Addons: `EffectComposer`, `RenderPass`, `UnrealBloomPass`, `ShaderPass`, `OutputPass`, `mergeGeometries` (BufferGeometryUtils), `RoundedBoxGeometry`.

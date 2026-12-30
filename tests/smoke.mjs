@@ -1,6 +1,7 @@
 // Rauchtest: lädt index.html per file:// in Chrome und prüft Grundfunktionen.
 // Aufruf: npm test; mit npm test <Pfad> prüft er eine andere index.html (etwa eine absichtlich kaputte Kopie).
 import { chromium } from 'playwright-core';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -66,6 +67,11 @@ const mission = async (play, { menu, steps } = {}) => {
   check((await errEl()).trim() === '', `${play}: #err ist leer`);
 };
 
+// Three.js: package.json dient nur Dependabot, geladen wird die Version aus der Import-Map
+const threeWanted = JSON.parse(readFileSync(resolve(import.meta.dirname, '../package.json'), 'utf8')).devDependencies.three;
+const threeUsed = [...readFileSync(file, 'utf8').matchAll(/\/npm\/three@([^/]+)\//g)].map(m => m[1]);
+check(threeUsed.length === 2 && threeUsed.every(v => v === threeWanted), `Three.js: Import-Map (${threeUsed.join(', ')}) passt zu package.json (${threeWanted})`);
+
 try {
   await mission('ground', {
     menu: async () => {
@@ -73,6 +79,9 @@ try {
       check(!await helpVisible(), 'Hilfe: H im Startmenü zeigt kein Overlay');
     },
     steps: async () => {
+      // Die Ersetzung im Bloom-Shader fällt still aus, wenn Three.js die gesuchte Zeile ändert
+      check(await page.evaluate(() => DAB.bloomPass.materialHighPassFilter.fragmentShader.includes('vec4( 10.0 )')), 'Bloom: Ersetzung im Hochpass-Shader greift');
+
       // Abfangdrohne vom Waffentisch: Leertaste gehalten, Drohne per X zurückrufen, kein Dauerfeuer am Boden
       await page.evaluate(() => DAB.startUav());
       await run(0.5);
