@@ -17,11 +17,15 @@ Fertig, wenn `read_console_messages` keine Fehler meldet und `#err` leer ist.
 
 `npm test` lädt `index.html` per `file://` in Chrome (Playwright, kein Server).
 Voraussetzung sind Node und ein installiertes Google Chrome; einmal `npm install`, danach genügt `npm test`.
-Fertig, wenn `npm test` mit Exit-Code 0 endet.
+Fertig, wenn `npm test` mit Exit-Code 0 endet; die letzte Zeile nennt die Zahl der Prüfungen (`… PASS, 0 FAIL`).
+Die Bereiche `feuern`, `treppenhaus`, `hilfe` und `drohne` laufen parallel in eigenen Prozessen.
+Während der Arbeit an einem davon genügt `npm test -- --only <Bereich>`; vor dem Commit alle laufen lassen.
 
 Beim Erweitern:
 
-- Jede neue Prüfung zuerst rot sehen: `npm test <Pfad>` prüft eine andere `index.html`, etwa eine Kopie ohne die Änderung oder mit eingeschleustem `throw`; sie muss mit Exit-Code 1 enden.
+- Jede neue Prüfung zuerst rot sehen: In einer Kopie von `index.html` genau das Verhalten ausbauen, das der Prüftext nennt, und sie mit `npm test <Pfad>` prüfen.
+  Fertig, wenn genau diese Prüfung `FAIL` meldet; bricht der ganze Test ab, beweist das nichts über sie.
+- Neue Themen als eigenen `mission`-Block anlegen, damit sie parallel laufen.
 
 Umgehungen, die der Test braucht:
 
