@@ -25,10 +25,10 @@ const load = async () => {
   // Die Spielschleife steht still; die Zeit läuft nur über DAB.run. Sonst rendert sie dauernd in Software und bremst alles.
   await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
 };
-const start = play => page.evaluate(async play => {
+const start = (play, gm = 'air') => page.evaluate(async ({ play, gm }) => {
   DAB.G.play = play;
-  await DAB.start({ scen: 'paris', gm: 'air', weapon: 'hk416', mode: 'smash' });
-}, play);
+  await DAB.start({ scen: 'paris', gm, weapon: 'hk416', mode: 'smash' });
+}, { play, gm });
 const state = () => page.evaluate(() => DAB.G.state);
 const time = () => page.evaluate(() => DAB.G.time);
 const run = seconds => page.evaluate(s => DAB.run(s), seconds);
@@ -52,10 +52,10 @@ const keyTexts =selector => page.evaluate(sel => [...document.querySelectorAll(s
 
 // Jeder Bereich spielt einen eigenen Einsatz in frisch geladener Seite, weil DAB.start nicht von Boden- auf Drohnenmodus umschaltet
 const missions = new Map();
-const mission = (name, play, { menu, steps }) => missions.set(name, async () => {
+const mission = (name, play, { menu, steps, gm }) => missions.set(name, async () => {
   await load();
   await menu?.();
-  await start(play);
+  await start(play, gm);
   const t0 = await time();
   await run(0.2);
   check(await state() === 'play', `${name}: Einsatz läuft nach dem Start`);
@@ -217,6 +217,53 @@ mission('hilfe', 'ground', {
     await setState('brief');
     await press('KeyH');
     check(!await helpVisible(), 'Hilfe: H im Briefing zeigt kein Overlay');
+  },
+});
+
+// Kampfpanzer Leopard 2A7 (SPEC 14.4): Modell lädt auch über file://, Ketten laufen, Abschuss bis zum Wrack
+mission('panzer', 'ground', {
+  gm: 'land',
+  steps: async () => {
+    check(await page.evaluate(() => DAB.loadTankModel()), 'Panzermodell: lädt über file://');
+    const tank = await page.evaluate(() => {
+      const d = DAB.spawnEnemy('tank', 1); window._tank = d;
+      return d && { glb: !!d.mesh.getObjectByName('Hull'), tracks: d.parts.tracks.length };
+    });
+    check(tank?.glb && tank.tracks === 2, 'Panzermodell: Leopard 2A7 mit zwei Ketten im Spiel');
+    await run(2);
+    check(await page.evaluate(() => window._tank.parts.tracks.length === 2 && window._tank.parts.tracks.every(tr => tr.s !== 0)), 'Panzermodell: Ketten laufen bei Fahrt');
+    const hits = await page.evaluate(() => {
+      const d = window._tank, { Vector3 } = DAB.THREE, up = new Vector3(0, 1, 0);
+      const shot = z => { // Schuss quer zur Wanne, z Meter vor der Mitte und 1,2 m über dem Boden
+        const at = x => new Vector3(x, 1.2, z).applyAxisAngle(up, d.hdg).add(d.foot), p0 = at(-20);
+        return DAB.segHit(d, p0, at(20).sub(p0), d.T.r) >= 0;
+      };
+      return { bow: shot(3.8), stern: shot(-3.8), beyond: shot(5.5) };
+    });
+    check(hits.bow && hits.stern && !hits.beyond, 'Panzermodell: Schüsse treffen Bug und Heck, aber nicht davor');
+    const pushed = await page.evaluate(() => {
+      const d = window._tank, { Vector3 } = DAB.THREE, up = new Vector3(0, 1, 0), old = DAB.P.pos.clone();
+      const res = [[1.8, 3.35], [-1.8, 3.35], [0, 3.85], [0, -3.85]].map(([x, z]) => {
+        DAB.P.pos.copy(new Vector3(x, 0, z).applyAxisAngle(up, d.hdg).add(d.foot)); DAB.pushOutOfTanks(0.35);
+        const l = DAB.P.pos.clone().sub(d.foot).applyAxisAngle(up, -d.hdg);
+        return Math.abs(l.x) > 1.9 || Math.abs(l.z) > 4.05;
+      });
+      DAB.P.pos.copy(old);
+      return res;
+    });
+    check(pushed.every(Boolean), 'Panzermodell: Spieler steht nicht in Ecken, Bug oder Heck');
+    await page.evaluate(() => { for (let i = 0; i < 3; i++) DAB.damageEnemy(window._tank, 60); });
+    check(await page.evaluate(() => window._tank.dmgStage === 2), 'Panzermodell: Schadensstufe 2 unter 40 % Leben');
+    await page.evaluate(() => DAB.killDrone(window._tank, false));
+    await run(0.5);
+    const wreck = await page.evaluate(() => {
+      const d = window._tank, mats = [];
+      d.mesh.getObjectByName('Hull').traverse(o => { if (o.isMesh && o.material.map) mats.push(o.material); });
+      return { dead: !d.alive, inScene: DAB.drones.includes(d) && d.mesh.parent === DAB.world.group,
+        dark: mats.length > 0 && mats.every(m => m.color.r < 0.1), turret: d.parts.turret.rotation.z !== 0 };
+    });
+    check(wreck.dead && wreck.inScene, 'Panzermodell: Abschuss hinterlässt ein Wrack');
+    check(wreck.dark && wreck.turret, 'Panzermodell: Wrack mit abgedunkelter Textur und verschobenem Turm');
   },
 });
 
