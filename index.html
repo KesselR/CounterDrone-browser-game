@@ -145,6 +145,8 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 
 // ---------- Mathe ----------
 const DEG = Math.PI / 180;
@@ -1772,7 +1774,7 @@ const DT = {
     gun: { burst: [4, 7], gap: 0.09, pause: [1.6, 3.2], dmg: [6, 9], acc: 1.4 }, engage: [30, 65] },
   commander: { name: 'KOMMANDANT MIT SCHILD', short: 'KOMMANDANT', hp: 5, r: 0.55, speed: 3.0, pts: 280, small: true, ground: true, col: '#ffcc3d', shield: 20,
     gun: { burst: [1, 2], gap: 0.25, pause: [1.5, 3], dmg: [4, 6], acc: 0.9 }, engage: [16, 30] },
-  tank: { name: 'KAMPFPANZER', short: 'PANZER', hp: 200, r: 3.0, speed: 4, pts: 1200, small: false, ground: true, armor: 0.12, col: '#ff3a3a' }
+  tank: { name: 'KAMPFPANZER', short: 'PANZER', hp: 200, r: 3.5, long: 1.4, half: [1.9, 4.05], speed: 4, pts: 1200, small: false, ground: true, armor: 0.12, col: '#ff3a3a' }
 };
 const DM = {}, DTPL = {};
 function initDrones() {
@@ -2026,8 +2028,14 @@ function dropMunition(d, kind) {
   drops.push({ kind, pos: d.pos.clone().add(V(0, -0.3, 0)), vel: d.vel.clone().multiplyScalar(0.4), mesh: m });
   sfxPlay('drop', 0.5, d.pos);
 }
+function releaseEnemy(d) { // Ton stoppen und GPU-Ressourcen freigeben, die nur diesem Gegner gehören
+  if (d.sound) d.sound.stop();
+  const P2 = d.parts; if (!P2) return;
+  for (const mt of P2.paint || []) mt.dispose(); // Lack-Kopien; Geometrien und Texturen teilen sich alle Panzer
+  for (const tr of P2.tracks || []) tr.im.dispose(); // Instanzpuffer der Kettenglieder, def.geo bleibt
+}
 function removeDrone(i, silent) {
-  const d = drones[i]; if (d.sound) d.sound.stop(); world.group.remove(d.mesh); drones.splice(i, 1);
+  const d = drones[i]; releaseEnemy(d); world.group.remove(d.mesh); drones.splice(i, 1);
 }
 function killDrone(d, warhead) {
   if (!d.alive) return;
@@ -2518,17 +2526,27 @@ function fireBullet(o, dir, W) {
   }
   if (Math.random() < 0.25) fxMuzzleSmoke(camera.localToWorld(M.muzzle.getWorldPosition(_v4).clone()));
 }
+function segHit(d, p0, seg, r) { // Treffertest der Strecke p0 + t · seg gegen die Trefferkugel; Rückgabe t des nächsten Punkts oder -1
+  let x = p0.x - d.pos.x, z = p0.z - d.pos.z, sx = seg.x, sz = seg.z;
+  const y = p0.y - d.pos.y, sy = seg.y;
+  if (d.T.long) { // Panzer: Kugel längs der Wanne um den Faktor long gestreckt, daher hier die Längsachse stauchen
+    const fx = Math.sin(d.hdg), fz = Math.cos(d.hdg), k = 1 / d.T.long - 1, a = (x * fx + z * fz) * k, b = (sx * fx + sz * fz) * k;
+    x += fx * a; z += fz * a; sx += fx * b; sz += fz * b;
+  }
+  const t = clamp(-(x * sx + y * sy + z * sz) / Math.max(1e-6, sx * sx + sy * sy + sz * sz), 0, 1);
+  const cx = x + sx * t, cy = y + sy * t, cz = z + sz * t;
+  return cx * cx + cy * cy + cz * cz < r * r ? t : -1;
+}
 function updateBullets(dt) {
   for (let i = bullets.length - 1; i >= 0; i--) {
     const b = bullets[i], p0 = _v1.copy(b.pos);
     b.t += dt; bulletPos(b.pos, b, b.t); b.vel.subVectors(b.pos, p0).divideScalar(dt);
-    const seg = _v2.subVectors(b.pos, p0), L2 = seg.lengthSq();
+    const seg = _v2.subVectors(b.pos, p0);
     let hit = null, bt = 2;
     for (const d of drones) {
       if (!d.alive) continue;
-      const t = clamp(((d.pos.x - p0.x) * seg.x + (d.pos.y - p0.y) * seg.y + (d.pos.z - p0.z) * seg.z) / L2, 0, 1);
-      const cx = p0.x + seg.x * t - d.pos.x, cy = p0.y + seg.y * t - d.pos.y, cz = p0.z + seg.z * t - d.pos.z;
-      if (cx * cx + cy * cy + cz * cz < d.T.r * d.T.r && t < bt) { bt = t; hit = d; }
+      const t = segHit(d, p0, seg, d.T.r);
+      if (t >= 0 && t < bt) { bt = t; hit = d; }
     }
     if (G.gm === 'land' || G.street) { // Hauswände halten Geschosse auf (auch auf der Straße in der Drohnenabwehr)
       const wt = segBlock(p0, b.pos);
@@ -2644,12 +2662,11 @@ function updateMissiles(dt) {
     let hit = null, hp = null;
     const armed = m.flown > JAV.arm;
     if (m.flown > 8) {
-      const seg = _v2.subVectors(m.pos, m.prev), L2 = Math.max(1e-6, seg.lengthSq()); let bt = 2;
+      const seg = _v2.subVectors(m.pos, m.prev); let bt = 2;
       for (const d of drones) {
         if (!d.alive) continue;
-        const t = clamp(((d.pos.x - m.prev.x) * seg.x + (d.pos.y - m.prev.y) * seg.y + (d.pos.z - m.prev.z) * seg.z) / L2, 0, 1);
-        const cx = m.prev.x + seg.x * t - d.pos.x, cy = m.prev.y + seg.y * t - d.pos.y, cz = m.prev.z + seg.z * t - d.pos.z, r = d.T.r + (armed ? JAV.fuse : 0);
-        if (cx * cx + cy * cy + cz * cz < r * r && t < bt) { bt = t; hit = d; hp = m.prev.clone().addScaledVector(seg, t); }
+        const t = segHit(d, m.prev, seg, d.T.r + (armed ? JAV.fuse : 0));
+        if (t >= 0 && t < bt) { bt = t; hit = d; hp = m.prev.clone().addScaledVector(seg, t); }
       }
     }
     if (hit) { if (armed) missileDetonate(m, hp, hit); else missileDud(hp); removeMissile(i); continue; }
@@ -3414,7 +3431,83 @@ function mdlSoldier(kind = 'soldier') { // Ursprung an den Füßen, Blickrichtun
   }
   return { g, legL, legR, arms, muzzle, shield: null };
 }
-function mdlTank() { // Ursprung am Boden, Blickrichtung +Z
+// Kampfpanzer Leopard 2A7 aus tools/tank/build_leopard2a7.py (SPEC 14.4).
+// Das GLB kommt als Base64-Skript, weil der Browser über file:// keine .glb-Datei nachlädt (ADR 0001).
+const TANK = { state: 'idle', gltf: null, tracks: [], promise: null };
+function loadTankModel() {
+  if (TANK.promise) return TANK.promise;
+  TANK.state = 'loading';
+  let tag = null;
+  TANK.promise = new Promise(resolve => {
+    const done = ok => { TANK.state = ok ? 'ready' : 'failed'; resolve(ok); };
+    const fail = e => { console.warn('Panzermodell nicht ladbar, der einfache Panzer bleibt:', e); tag?.remove(); done(false); };
+    const parse = () => {
+      let bin;
+      try {
+        if (typeof window.TANK_GLB !== 'string') throw new Error('assets/tank-glb.js setzt window.TANK_GLB nicht');
+        const s = atob(window.TANK_GLB); bin = new Uint8Array(s.length);
+        for (let i = 0; i < s.length; i++) bin[i] = s.charCodeAt(i);
+      } catch (e) { fail(e); return; } finally { window.TANK_GLB = null; } // Base64-Text (etwa 1,5 MB) nicht global behalten
+      // Draco-Decoder vom CDN, über die Import-Map in derselben Version wie three
+      const draco = new DRACOLoader().setDecoderPath(import.meta.resolve('three/addons/libs/draco/gltf/'));
+      const end = f => a => { draco.dispose(); f(a); }; // Decoder-Worker nach dem Laden beenden
+      try { new GLTFLoader().setDRACOLoader(draco).parse(bin.buffer, '', end(gltf => { prepTankModel(gltf); done(true); }), end(fail)); } catch (e) { draco.dispose(); fail(e); }
+    };
+    if (window.TANK_GLB) { parse(); return; }
+    tag = document.createElement('script');
+    tag.src = 'assets/tank-glb.js'; tag.onload = parse; tag.onerror = fail;
+    document.head.appendChild(tag);
+  });
+  TANK.promise.then(ok => { if (!ok) TANK.promise = null; }); // der nächste Einsatz versucht es erneut, etwa nach einem kurzen Netzfehler
+  return TANK.promise;
+}
+function prepTankModel(gltf) { // Track_L und Track_R enthalten je ein Kettenglied im Ursprung: y nach außen, z in Laufrichtung
+  gltf.scene.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  TANK.gltf = gltf; TANK.tracks = [];
+  for (const name of ['Track_L', 'Track_R']) { // Kettenpfad aus den glTF-Extras: Gliedmitten (Blender y, z) und Teilung
+    const src = gltf.scene.getObjectByName(name); if (!src) continue;
+    const u = src.userData, yz = u.track_path_yz, n = yz.length / 2, pts = [], tan = [];
+    for (let i = 0; i < n; i++) pts.push(new THREE.Vector3(u.track_x, yz[2 * i + 1], -yz[2 * i]));
+    for (let i = 0; i < n; i++) tan.push(new THREE.Vector3().subVectors(pts[(i + 1) % n], pts[(i + n - 1) % n]).normalize());
+    const link = []; src.traverse(o => { if (o.isMesh) link.push(o); }); // ein Mesh je Material (Stahl, Gummi)
+    src.removeFromParent();
+    TANK.tracks.push({ pts, tan, n, pitch: u.track_pitch, geo: mergeGeometries(link.map(o => o.geometry), true), mats: link.map(o => o.material) });
+  }
+}
+const _tM = new THREE.Matrix4(), _tP = new THREE.Vector3(), _tT = new THREE.Vector3(), _tN = new THREE.Vector3(), _tX = new THREE.Vector3(1, 0, 0);
+function placeLinks(tr) { // Glieder um tr.s Meter entlang der Kette verschieben; bei Stillstand nichts tun
+  if (Math.abs(tr.s - tr.drawn) < 1e-4) return;
+  tr.drawn = tr.s;
+  const { im, def } = tr, n = def.n, off = ((tr.s / def.pitch) % n + n) % n, i0 = Math.floor(off), f = off - i0;
+  for (let k = 0; k < n; k++) {
+    const a = (k + i0) % n, b = (a + 1) % n;
+    _tP.lerpVectors(def.pts[a], def.pts[b], f); _tT.lerpVectors(def.tan[a], def.tan[b], f).normalize(); _tN.set(0, _tT.z, -_tT.y);
+    im.setMatrixAt(k, _tM.makeBasis(_tX, _tN, _tT).setPosition(_tP));
+  }
+  im.instanceMatrix.needsUpdate = true;
+}
+function mdlTankGLB() {
+  const g = TANK.gltf.scene.clone(true), paint = new Map();
+  g.traverse(o => { // Lack je Panzer kopieren, damit Schadensstufen nur diesen Panzer abdunkeln
+    if (!o.isMesh || !o.material.map) return;
+    if (!paint.has(o.material)) paint.set(o.material, o.material.clone());
+    o.material = paint.get(o.material);
+  });
+  const tracks = TANK.tracks.map(def => { // laufende Ketten: das Kettenglied als InstancedMesh
+    const im = new THREE.InstancedMesh(def.geo, def.mats, def.n);
+    im.castShadow = im.receiveShadow = true; im.frustumCulled = false; g.add(im);
+    const tr = { im, def, s: 0, drawn: NaN }; placeLinks(tr); return tr;
+  });
+  const get = n => g.getObjectByName(n), gun = get('Gun');
+  return { g, turret: get('Turret'), gun, muzzle: get('Muzzle'), coax: get('Coax'), exhaust: get('Exhaust'), gunZ: gun.position.z, tracks, paint: [...paint.values()] };
+}
+function wreckMat(map) { // ausgebranntes Wrack: Textur stark abgedunkelt
+  EM.wreckTex ??= new Map();
+  if (!EM.wreckTex.has(map)) EM.wreckTex.set(map, stdMat({ map, color: 0x3a332c, roughness: 0.95, metalness: 0.1 }));
+  return EM.wreckTex.get(map);
+}
+function mdlTank() { // Ursprung am Boden, Blickrichtung +Z; Leopard 2A7 aus dem GLB, sonst der einfache Panzer
+  if (TANK.state === 'ready') return mdlTankGLB();
   const g = new THREE.Group(), M = EM.tank, D = EM.track;
   mk(g, new THREE.BoxGeometry(3.2, 1.0, 6.5), M, 0, 1.0, 0);
   mk(g, new THREE.BoxGeometry(3.2, 0.14, 1.5), M, 0, 1.18, 3.55, 0.42);
@@ -3438,7 +3531,8 @@ function mdlTank() { // Ursprung am Boden, Blickrichtung +Z
   mk(gun, cylZ(0.13, 0.5, 12), GM.metal, 0, 0, 2.5);
   const muzzle = new THREE.Object3D(); muzzle.position.set(0, 0, 4.95); gun.add(muzzle);
   const coax = new THREE.Object3D(); coax.position.set(0.3, 0.05, 0.55); gun.add(coax);
-  return { g, turret, gun, muzzle, coax };
+  const exhaust = new THREE.Object3D(); exhaust.position.set(0.8, 1.3, -3.3); g.add(exhaust);
+  return { g, turret, gun, muzzle, coax, exhaust, gunZ: 1.55, tracks: [], paint: [] };
 }
 function spawnEnemy(type, lvl = 1) {
   initEM();
@@ -3459,6 +3553,10 @@ function spawnEnemy(type, lvl = 1) {
 // ---------- Verhalten ----------
 const PEACE = new URLSearchParams(location.search).get('peace') === '1'; // Testhilfe: ?peace=1 friedlicher Modus zum Anschauen der Modelle: Bodengegner schießen nicht, nichts verletzt den Spieler oder die Stadt
 const TEST_RUN = PEACE || new URLSearchParams(location.search).has('wave'); // Testläufe zählen nicht für den Rekord
+function tankSmoke(node, { spread, lift, drift, rise, life, s0, s1, c0, c1, drag, fin }) { // Rauchwolke am Auspuff
+  const pos = node.getWorldPosition(_gC).clone().add(V(rand(-spread, spread), lift, rand(-spread, spread)));
+  fxSmoke.add({ pos, vel: V(rand(-drift, drift), rand(...rise), rand(-drift, drift)), life: rand(...life), s0, s1: rand(...s1), c0, c1, tile: 1, drag, fin });
+}
 function updateGround(d, dt) { // true = entfernen
   d.t += dt; const m = d.mesh, tank = d.type === 'tank', P2 = d.parts;
   if (!d.alive) {
@@ -3506,9 +3604,13 @@ function updateGround(d, dt) { // true = entfernen
   if (nk >= 0 && !FF.blk[1][nk]) { d.foot.x = nx; d.foot.z = nz; } else d.spd = 0;
   d.foot.y = groundH(d.foot.x, d.foot.z); d.vel.set(fx * d.spd, 0, fz * d.spd);
   m.position.copy(d.foot); m.rotation.y = d.hdg; d.pos.set(d.foot.x, d.foot.y + 1.5, d.foot.z);
+  const yaw = dt > 0 ? wrapA(d.hdg - (d.hdgPrev ?? d.hdg)) / dt : 0; d.hdgPrev = d.hdg;
+  for (const tr of P2.tracks) { tr.s += (d.spd - yaw * tr.def.pts[0].x) * dt; placeLinks(tr); } // Ketten: Fahrt plus gegenläufige Drehung
+  if (d.spd > 0.5 && Math.random() < dt * 10) tankSmoke(P2.exhaust, { spread: 0, lift: 0, drift: 0.3, rise: [0.6, 1.4], life: [1.2, 2.2], s0: 0.35, s1: [1.6, 2.6], c0: smokeCol(0.2, 0.45), c1: smokeCol(0.32, 0), drag: 0.9, fin: 12 });
+  if (d.dmgStage >= 2 && Math.random() < dt * 7) tankSmoke(P2.exhaust, { spread: 0.8, lift: 0.3, drift: 0.4, rise: [1.5, 3], life: [2.5, 4], s0: 0.8, s1: [3.5, 5.5], c0: smokeCol(0.1, 0.7), c1: smokeCol(0.2, 0), drag: 0.6, fin: 8 });
   const tw = wrapA(Math.atan2(target.x - d.foot.x, target.z - d.foot.z) - d.hdg);
   P2.turret.rotation.y = angTurn(P2.turret.rotation.y, tw, (0.6 + 0.1 * lv) * dt);
-  P2.gun.rotation.x = damp(P2.gun.rotation.x, -elev, 3, dt); P2.gun.position.z = damp(P2.gun.position.z, 1.55, 4, dt);
+  P2.gun.rotation.x = damp(P2.gun.rotation.x, -elev, 3, dt); P2.gun.position.z = damp(P2.gun.position.z, P2.gunZ, 4, dt);
   const aimed = Math.abs(wrapA(tw - P2.turret.rotation.y)) < 0.05;
   d.gunT -= dt;
   if (d.los && dist < 140 && aimed && d.gunT <= 0 && G.state === 'play' && !PEACE) { d.gunT = Math.max(3.5, 7 - 0.8 * lv); fireShell(d, target); }
@@ -3545,7 +3647,7 @@ function fireShell(d, target) {
   shells.push({ p: mp.clone(), prev: mp.clone(), v: dir.clone().multiplyScalar(320), t: 0, dmg: 55 * (1 + 0.15 * (d.lvl - 1)), m: getTracerMesh(tracerMat) });
   fxAdd.add({ pos: mp.clone().addScaledVector(dir, 0.6), vel: V(), life: 0.12, s0: 3, s1: 5, c0: [6, 4, 2, 1], tile: 3, fin: 99 });
   for (let i = 0; i < 10; i++) fxSmoke.add({ pos: mp.clone(), vel: dir.clone().multiplyScalar(rand(2, 9)).add(V(rand(-2, 2), rand(0, 1.5), rand(-2, 2))), life: rand(1.5, 3), s0: 0.8, s1: rand(3, 5), c0: smokeCol(0.5, 0.6), c1: smokeCol(0.55, 0), tile: 1, drag: 1.2, fin: 15 });
-  d.parts.gun.position.z = 1.0; sfxPlay('boom', 1.3, mp, { ref: 70 });
+  d.parts.gun.position.z = d.parts.gunZ - 0.55; sfxPlay('boom', 1.3, mp, { ref: 70 }); // Rohrrücklauf
   G.shake += clamp(40 / (mp.distanceTo(camera.position) + 1), 0, 0.8);
 }
 function updateLandFX(dt) { // feindliche Leuchtspur und Panzergranaten
@@ -3585,13 +3687,17 @@ function damageEnemy(d, dmg) {
   G.hitT = 0.18; G.hitKill = false;
   if (d.type !== 'tank' || dmg >= 5) sfxPlay('hit', 0.35);
   if (d.type === 'tank' && dmg >= 50) msg('PANZER GETROFFEN · STRUKTUR ' + Math.round(d.hp / d.hpMax * 100) + ' %', AMB, 2.5);
+  if (d.type === 'tank') { // Schadensstufen: Lack dunkelt ab, unter 40 % raucht der Motorraum
+    const st = d.hp < d.hpMax * 0.4 ? 2 : d.hp < d.hpMax * 0.75 ? 1 : 0;
+    if (st > (d.dmgStage || 0)) { d.dmgStage = st; for (const mt of d.parts.paint) mt.color.setScalar(st === 1 ? 0.72 : 0.5); }
+  }
 }
 function killGround(d) {
   d.alive = false; d.deadT = 0; d.vel.set(0, 0, 0); onDroneKilled(d, false);
   if (d.type !== 'tank') return;
   explode(d.pos.clone(), 2.6, { ground: true }); fxSmokeColumn(d.foot.clone(), 0.7);
   const tu = d.parts.turret; tu.position.y += 0.5; tu.rotation.x = -0.18; tu.rotation.z = 0.22;
-  d.mesh.traverse(o => { if (o.isMesh) o.material = EM.wreck; });
+  d.mesh.traverse(o => { if (o.isMesh) o.material = o.material.isMaterial && o.material.map ? wreckMat(o.material.map) : EM.wreck; });
   if (d.sound) d.sound.fade();
   bigMsg('KAMPFPANZER ZERSTÖRT', 'STUFE ' + d.lvl + ' · +' + Math.round(d.T.pts * d.lvl) + ' PUNKTE', '#a8ff6a');
 }
@@ -3764,15 +3870,25 @@ function drawStairsHUD(L) { // Schwarzblende an den Schnitten, Fahrtstreifen lin
   a = clamp(a, 0, 1); if (a > 0) { hx.fillStyle = `rgba(0,0,0,${a})`; hx.fillRect(0, 0, HW, HH); }
   if (L.quick) { hx.globalAlpha = a; T(stairRoute(L), cx, cy - 10, '#c9d3d8', 18, 'center', MONO, 400); hx.globalAlpha = 1; }
 }
+function pushOutOfTanks(r) { // Spieler aus dem Rechteck der Wanne zur nächsten freien Seite schieben
+  for (const d of drones) {
+    if (d.type !== 'tank') continue;
+    const fx = Math.sin(d.hdg), fz = Math.cos(d.hdg), dx = P.pos.x - d.foot.x, dz = P.pos.z - d.foot.z;
+    const across = dx * fz - dz * fx, along = dx * fx + dz * fz, w = d.T.half[0] + r, l = d.T.half[1] + r;
+    if (Math.abs(across) >= w || Math.abs(along) >= l) continue;
+    const exits = [[w, along], [-w, along], [across, l], [across, -l]].sort((p, q) => Math.hypot(p[0] - across, p[1] - along) - Math.hypot(q[0] - across, q[1] - along));
+    for (const [a, b] of exits) {
+      const x = d.foot.x + a * fz + b * fx, z = d.foot.z - a * fx + b * fz;
+      if (!walkBlocked(x, z, r)) { P.pos.x = x; P.pos.z = z; break; }
+    }
+  }
+}
 function streetMove(dt) {
   const r = 0.35, nx = P.pos.x + P.vel.x * dt, nz = P.pos.z + P.vel.z * dt;
   if (!walkBlocked(nx, nz, r)) { P.pos.x = nx; P.pos.z = nz; }
   else if (!walkBlocked(nx, P.pos.z, r)) P.pos.x = nx;
   else if (!walkBlocked(P.pos.x, nz, r)) P.pos.z = nz;
-  for (const d of drones) { // nicht durch Panzer laufen
-    if (d.type !== 'tank') continue; const dx = P.pos.x - d.foot.x, dz = P.pos.z - d.foot.z, q = Math.hypot(dx, dz);
-    if (q < 3.8 && q > 0.01 && !walkBlocked(d.foot.x + dx / q * 3.8, d.foot.z + dz / q * 3.8, r)) { P.pos.x = d.foot.x + dx / q * 3.8; P.pos.z = d.foot.z + dz / q * 3.8; }
-  }
+  pushOutOfTanks(r);
   P.pos.y = groundH(P.pos.x, P.pos.z);
 }
 
@@ -3790,7 +3906,7 @@ function startMission() {
 }
 function prepareRun() {
   fxLevel(world.S);
-  for (const d of drones) if (d.sound) d.sound.stop();
+  for (const d of drones) releaseEnemy(d);
   drones.length = 0; drops.length = 0; bullets.length = 0; missiles.length = 0;
   Object.assign(J, { lock: null, lockT: 0, locked: false, cool: 0, zoom: false });
   Object.assign(G, { time: 0, wave: 0, waveState: 'pre', waveT: 6, queue: [], score: 0, kills: 0, shots: 0, hits: 0, withheld: 0, mult: 1, multT: 0, city: 100, shake: 0,
@@ -3811,7 +3927,7 @@ function prepareRun() {
   }
   world.curMount = world.mounts[0]; world.mountPos = world.curMount.pos;
   world.liftTop = world.roofG.localToWorld(world.liftTopL.clone()); world.liftBot = world.roofG.localToWorld(world.liftBotL.clone());
-  FF.ok = false; if (G.gm === 'land') { ffBuild(); ffUpdate(0); }
+  FF.ok = false; if (G.gm === 'land') { ffBuild(); ffUpdate(0); loadTankModel(); }
   buildViewmodels(); setWeapon(G.weapon);
   if (DR.mesh) { world.group.remove(DR.mesh); DR.mesh = null; }
   if (G.play === 'drone') setupPlayerDrone(); else placeCamera();
@@ -3846,7 +3962,7 @@ function resumeGame() { show('pause', false); G.state = 'play'; lockPointer(); }
 function toMenu() {
   setMuffle(false);
   if (G.uav) { G.uav = false; G.play = 'ground'; spaceLock = !!keys.Space; }
-  G.state = 'menu'; resetHelp(); stopMG(); motorOff(); javTone(0); for (const d of drones) if (d.sound) d.sound.stop(); drones.length = 0;
+  G.state = 'menu'; resetHelp(); stopMG(); motorOff(); javTone(0); for (const d of drones) releaseEnemy(d); drones.length = 0;
   show('pause', false); show('over', false); show('brief', false); buildMenu(); show('menu', true);
   if (document.pointerLockElement) document.exitPointerLock();
 }
@@ -4464,7 +4580,7 @@ initTextures(); initMaterials(); initMaterials2(); initGunMats(); initDrones(); 
 resizeHud(); buildMenu();
 requestAnimationFrame(frame);
 // Test- und Diagnosezugriff (Konsole): DAB.run(Sekunden) simuliert Bilder auch bei verdecktem Tab
-window.DAB = { THREE, scene, camera, world, G, P, VM, RT, AMMO, drones, missiles, J, requestWeapon, startUav, DR, UAV, FF, spawnEnemy, segBlock, walkBlocked, startLift, eShots, shells, spawnDrone, killDrone, explode, fxAdd, fxSmoke, bloomPass, renderer, MAT, tick,
+window.DAB = { THREE, scene, camera, world, G, P, VM, RT, AMMO, drones, missiles, J, requestWeapon, startUav, DR, UAV, FF, spawnEnemy, damageEnemy, TANK, loadTankModel, segHit, pushOutOfTanks, segBlock, walkBlocked, startLift, eShots, shells, spawnDrone, killDrone, explode, fxAdd, fxSmoke, bloomPass, renderer, MAT, tick,
   run(sec, dt = 1 / 60) { for (let t = 0; t < sec; t += dt) tick(dt, true); tick(dt); },
   // startet einen Einsatz ohne Klicks: await DAB.start({ scen: 'paris', gm: 'air', weapon: 'hk416', mode: 'smash' })
   async start(o = {}) {

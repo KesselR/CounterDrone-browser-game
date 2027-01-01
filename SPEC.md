@@ -42,6 +42,9 @@ Während der Umsetzung getroffen, begründet und änderbar:
   Während der Fahrt steht die Welt still, damit die Animation im Gefecht nichts kostet; dafür sperrt die Ankunft das Feuern für 0,5 s Spielzeit.
   Die Kamera läuft nur drei Geschosse, die Anzeige zählt alle; so dreht sie sich ruhig genug, um keinen Schwindel auszulösen.
   Ausgelöst wird von überall, nicht an der Treppentür, damit der Wechsel im Gefecht schnell bleibt.
+- **E11** Der Kampfpanzer ist ein Leopard 2A7 im Maßstab 1:1 aus einem Blender-Skript (Kapitel 14.4).
+  Fehlt die Modelldatei, erscheint der einfache Panzer, `index.html` läuft also weiterhin allein.
+  Schaden zeigen Lack und Rauch, denn ein Panzer ohne Rohr dürfte nicht mehr schießen.
 
 ### T – Technische Hinweise
 
@@ -116,12 +119,13 @@ Ein Ego-Shooter im Browser mit moderner Grafik nach dem Vorbild von *Arma 3* und
 ### 2.1 Auslieferung
 
 - **Eine HTML-Datei** mit eingebettetem CSS und einem `<script type="module">`. Kein Build-Schritt, keine lokalen Abhängigkeiten.
+  Nur der Bodenkampf lädt eine weitere Datei nach, das Panzermodell `assets/tank-glb.js`, und kommt auch ohne sie aus (Kapitel 14.4).
 - **Three.js** über eine Import-Map von jsDelivr.
   Maßgeblich ist die Version in der Import-Map in `index.html`.
   Der Eintrag in `package.json` lädt nichts, er dient nur Dependabot; bei einem Update beide Stellen ändern, `npm test` prüft den Abgleich.
   - `three` → `https://cdn.jsdelivr.net/npm/three@<version>/build/three.module.js`
   - `three/addons/` → `…/examples/jsm/`
-  - Verwendete Addons: `EffectComposer`, `RenderPass`, `UnrealBloomPass`, `ShaderPass`, `OutputPass`, `mergeGeometries` (BufferGeometryUtils), `RoundedBoxGeometry`.
+  - Verwendete Addons: `EffectComposer`, `RenderPass`, `UnrealBloomPass`, `ShaderPass`, `OutputPass`, `mergeGeometries` (BufferGeometryUtils), `RoundedBoxGeometry`, `GLTFLoader`, `DRACOLoader`.
 - Schriften über Google Fonts: *Rajdhani* (Oberfläche) und *Share Tech Mono* (Anzeigen). Fallback auf Systemschriften.
 - **Internetverbindung erforderlich** (Three.js und Schriften kommen aus dem Netz).
 - Starten über einen beliebigen Webserver oder per Doppelklick, solange das CDN erreichbar ist.
@@ -411,7 +415,7 @@ Hindernisse stehen in `roofObstacles`; die Kollision schiebt den Spieler auf dem
 - Geschosse fliegen mit linearem Luftwiderstand und Schwerkraft. Die Position wird **exakt** berechnet statt schrittweise integriert:
   `x(t) = o + (g/c)·t + (v0 − g/c)·(1 − e^(−c·t))/c`
 - Flugzeit für eine Entfernung R: `t = −ln(1 − c·R/v0)/c` (keine Lösung, wenn `1 − c·R/v0 ≤ 0,05`).
-- Treffertest pro Bild: Strecke zwischen alter und neuer Position gegen die Trefferkugel jedes Ziels (Radius `T.r`). Im Bodenkampf und auf der Straße zusätzlich gegen Hauswände (`segBlock`).
+- Treffertest pro Bild: Strecke zwischen alter und neuer Position gegen die Trefferkugel jedes Ziels (Radius `T.r`; beim Panzer längs gestreckt, siehe 14.4). Im Bodenkampf und auf der Straße zusätzlich gegen Hauswände (`segBlock`).
 - Geschosse verschwinden nach 3 s oder unter dem Boden.
 
 ### 10.3 Schießen
@@ -603,6 +607,63 @@ Shaheds kommen mit 35 % Wahrscheinlichkeit als Schwarm (1–2 Begleiter, 2–3,5
 - Neuberechnung alle 0,5 s (Breitensuche, 8 Nachbarn, keine Abkürzung über Hausecken).
 - Infanterie weicht einander aus; Panzer fahren nur, wenn die Richtung passt.
 - Erscheinen auf einem Ring 82–102 m (Panzer 78–98 m), auf der Straße mindestens 35 m vom Spieler entfernt.
+
+### 14.4 Kampfpanzer-Modell (Leopard 2A7)
+
+Das Modell zeigt den Leopard 2A7 der Bundeswehr mit keilförmiger Zusatzpanzerung am Turm, schweren Seitenschürzen vorn, Waffenstation FLW 200 und Staukorb am Turmheck.
+Die Maße stammen vom Hersteller KNDS und von Army Recognition, die Formen von einem Foto von der Eurosatory 2010 (Wikimedia Commons, CC BY 2.0).
+
+- Länge mit Rohr 10,97 m, Wanne 7,72 m lang und mit Schürzen 3,70 m breit, Turm mit Staukästen 3,80 m breit, Turmdach 2,44 m hoch, Bodenfreiheit 0,56 m.
+- Die 120-mm-Glattrohrkanone L/55 hat keine Mündungsbremse.
+- NATO-Dreifarbtarnung (Bronzegrün, Lederbraun, Teerschwarz) mit Kantenabrieb, Umgebungsverdeckung und Staub, der zum Boden hin zunimmt.
+  Wanne, Turm und Rohr teilen sich dafür einen gebackenen Atlas, Optiken haben ein glänzendes Glasmaterial, Ketten Stahl und Gummi ohne Textur.
+- Die Datei enthält etwa 45.000 Dreiecke, im Bild sind es mit allen 2 × 86 Kettengliedern etwa 55.000.
+  Je Knoten sind höchstens zwei Materialien erlaubt.
+
+#### Im Spiel
+
+- `loadTankModel` lädt das Modell beim Start eines Bodenkampf-Einsatzes.
+  Bis es da ist, oder wenn `assets/tank-glb.js` fehlt, baut `mdlTank()` den einfachen Panzer nach denselben Spielregeln.
+- Die Kettenglieder laufen als `InstancedMesh` mit der Fahrtgeschwindigkeit, bei Drehung gegenläufig.
+- Der Turm dreht sich nach 14.2, das Rohr läuft beim Schuss 0,55 m zurück.
+- Der Auspuff raucht nur bei Fahrt.
+- Unter 75 % Leben dunkelt der Lack ab (Stufe 1).
+  Unter 40 % wird er noch dunkler und der Motorraum raucht (Stufe 2).
+  Am Wrack (siehe 14.2) ist die Textur stark abgedunkelt noch zu erkennen.
+- Die Trefferkugel um die Wannenmitte hat 3,5 m Radius (`DT.tank.r`).
+  `segHit` streckt sie längs der Wanne um den Faktor 1,4 auf 4,9 m (`DT.tank.long`), sonst gingen Schüsse auf Bug und Heck hindurch.
+- `pushOutOfTanks` hält den Spieler aus einem mitgedrehten Rechteck von 3,8 × 8,1 m plus Spielerradius heraus und schiebt ihn zur nächsten freien Seite.
+  `DT.tank.half` enthält die halbe Breite und Länge.
+
+#### Knoten
+
+Die Spiellogik findet die Teile nur über diese Namen.
+Sie enthalten keinen Punkt, weil three.js Punkte aus Knotennamen entfernt.
+Wie alle Modelle blickt der Panzer lokal nach +Z.
+
+- `Hull`: Wanne mit Laufwerk und Schürzen, Ursprung am Boden unter der Wannenmitte.
+- `Turret`: Drehturm, Drehpunkt in der Turmringmitte, 0,10 m hinter der Wannenmitte und 1,52 m über dem Boden.
+- `Gun`: Rohr mit Blende, Kind von `Turret`, Drehpunkt auf der Schildzapfenachse.
+- `Muzzle`: Rohrmündung, Kind von `Gun`, Ursprung für Mündungsfeuer und Geschosse.
+- `Coax`: Austritt des Koax-MG, Kind von `Gun`.
+- `Exhaust`: Auspuff am Heck, Kind von `Hull`.
+- `Track_L`, `Track_R`: je ein Kettenglied im Ursprung, das Spiel reiht es entlang des Kettenpfads auf.
+  Gliedmitten und Teilung stehen in den glTF-Extras (`track_path_yz`, `track_pitch`, `track_x`).
+
+#### Erzeugung und Dateien
+
+`tools/tank/build_leopard2a7.py` baut Geometrie, Textur und GLB in Blender 5.x, `.blend`-Dateien werden nicht eingecheckt:
+
+`blender -b -P tools/tank/build_leopard2a7.py -- build/tank.glb [Texturgröße]`
+
+- Der erste Lauf auf einer Apple-GPU dauert einige Minuten, weil Cycles die Metal-Kernel kompiliert, danach etwa 20 s.
+- Eingecheckt ist nur `assets/tank-glb.js` (etwa 1,5 MB), ein klassisches Skript mit dem GLB als Base64, das `GLTFLoader.parse` liest.
+  Eine `.glb`-Datei könnte der Browser über `file://` nicht nachladen (ADR 0001).
+- `build/tank.glb` (etwa 1,1 MB) wird nur für die Vorschaubilder gebraucht und nicht eingecheckt.
+- Git kann die Base64-Daten kaum als Delta speichern, jede neue Fassung vergrößert die Historie also um die volle Dateigröße.
+  Deshalb ist die Geometrie mit Draco komprimiert (Position 14 Bit, Normalen 10 Bit, Texturkoordinaten 12 Bit) und die Textur ein JPEG (2048 × 2048).
+- `DRACOLoader` holt den Decoder vom CDN, in derselben three.js-Version wie die Import-Map.
+- `tools/tank/render_preview.py` rendert aus `build/tank.glb` die Bilder in `docs/images/leopard2a7/` (Front, Seite, Heck, Turm), mit einer HDRI von Poly Haven als Himmel.
 
 ---
 
